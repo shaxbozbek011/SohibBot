@@ -7,7 +7,7 @@ from django.utils import timezone
 from notifications import services as sms
 from students.models import Student
 from .models import Charge, Payment
-
+import calendar
 
 def _total(qs) -> int:
     return qs.aggregate(total=Coalesce(Sum("amount"), 0))["total"]
@@ -71,13 +71,32 @@ def register_payment(student, amount, paid_at=None, note="", notify=True) -> Pay
     return payment
 
 
+
 # ---------- Oylik hisoblash (idempotent) ----------
+def round_to_thousand(amount: int) -> int:
+    """500 va undan yuqorisi 1000 ga, 500 dan kami 0 ga yaxlitlanadi."""
+    return (amount + 500) // 1000 * 1000
+
+
+def first_month_fee(student, month: date) -> int:
+    """Kelgan oyda kelgan kundan oy oxirigacha, boshqa oylarda to'liq summa."""
+    joined = student.joined_at
+    if (joined.year, joined.month) != (month.year, month.month) or joined.day == 1:
+        return student.monthly_fee
+    days_in_month = calendar.monthrange(month.year, month.month)[1]
+    days_left = days_in_month - joined.day + 1
+    return round_to_thousand(student.monthly_fee * days_left // days_in_month)
+
+
 def generate_monthly_charges(month: date = None) -> int:
     month = (month or timezone.localdate()).replace(day=1)
     created = 0
     for student in Student.objects.filter(is_active=True):
+        if student.joined_at.replace(day=1) > month:
+            continue                       # bu oyda hali kelmagan
         _, was_created = Charge.objects.get_or_create(
-            student=student, month=month, defaults={"amount": student.monthly_fee})
+            student=student, month=month,
+            defaults={"amount": first_month_fee(student, month)})
         created += int(was_created)
     return created
 
